@@ -60,7 +60,10 @@ def model3_coz(D, a, h, g, baz, pi_hat, pi):
         # Ek depolama maliyeti maksimum stok (Q - b) üzerinden
         pay = 2 * a * D * (h + pi_hat) - (pi * D) ** 2
         payda = pi_hat * (h + 2 * g) - g ** 2
-        if pay <= 0 or payda <= 0:
+        if payda <= 0:
+            # g, π̂'ye göre çok yüksek: iç nokta optimumu yok, stoksuz politika daha ucuz
+            return None, None, "stok_yok"
+        if pay <= 0:
             return None, None, "ekonomik_degil"
         Q = math.sqrt(pay / payda)
         b = ((h + g) * Q - pi * D) / (h + pi_hat)
@@ -75,6 +78,14 @@ def model3_coz(D, a, h, g, baz, pi_hat, pi):
         Q = math.sqrt(kok_ici) * math.sqrt((h_e + pi_hat) / pi_hat)
         b = (h_e * Q - pi * D) / (h_e + pi_hat)
     return Q, b, None
+
+
+def pi_esik(D, a, h, g, baz):
+    """Sonradan karşılamanın ekonomik olduğu sınır π değeri. π bu değere eşit veya
+    büyükse b* ≤ 0 olur ve optimum politika yoksatmasız EOQ'dur (Model 4)."""
+    if baz == BAZ_MAKS and g > 0:
+        return (h + g) * math.sqrt(2 * a / (D * (h + 2 * g)))
+    return math.sqrt(2 * a * (h + g) / D)
 
 # ==========================================
 # KURUMSAL TEMA (CSS)
@@ -285,7 +296,12 @@ with st.sidebar:
         )
         if pi_var_mi:
             pi_sabit = st.number_input(
-                "Zamandan Bağımsız Sonradan Karşılama Maliyeti (π) [TL/adet]", min_value=0.0, value=2.0, step=0.5
+                "Zamandan Bağımsız Sonradan Karşılama Maliyeti (π) [TL/adet]",
+                min_value=0.0,
+                value=0.5,
+                step=0.1,
+                help="π eşik değeri aşarsa müşteriyi bekletmek ekonomik olmaz; sistem bu durumda "
+                "otomatik olarak Model 4 (yoksatmasız EOQ) çözümünü gösterir.",
             )
         else:
             pi_sabit = 0.0
@@ -345,8 +361,9 @@ def stok_grafigi_ciz(Q_opt, b_opt, T, t1, t2, model_adi):
         x = [0, 0, T, T, 2 * T]
         y = [0, Q_opt, 0, Q_opt, 0]
     else:
+        # Her çevrim -b* düzeyinden başlar: sipariş gelince bekleyen talep karşılanır, stok I_max'a çıkar
         x = [0, 0, t1, T, T, T + t1, 2 * T]
-        y = [0, I_max, 0, -b_opt, I_max, 0, -b_opt]
+        y = [-b_opt, I_max, 0, -b_opt, I_max, 0, -b_opt]
 
     ax.plot(x, y, color=MAVI, linewidth=2.2, label="Stok Seviyesi")
     ax.axhline(0, color=LACIVERT, linewidth=1)
@@ -370,7 +387,8 @@ def stok_grafigi_ciz(Q_opt, b_opt, T, t1, t2, model_adi):
 
 def maliyet_dagilimi_ciz(satirlar):
     """satirlar: [(ad, tutar), ...] - toplam satırı hariç."""
-    adlar = [s[0] for s in satirlar]
+    # Birleşik şapka/çizgi karakterleri (π̂, B̄) matplotlib'de kayık çizildiğinden mathtext ile yazılır
+    adlar = [s[0].replace("B̄·π̂", r"$\bar{B}\cdot\hat{\pi}$") for s in satirlar]
     tutarlar = [s[1] for s in satirlar]
     fig, ax = plt.subplots(figsize=(6, 3.0 + 0.2 * len(satirlar)))
     renkler = [MAVI, ACIK_MAVI, KIRMIZI, "#E0A458", "#6C8EAD", "#4A7C59", "#7A5C99"][: len(satirlar)]
@@ -402,6 +420,12 @@ def bolum(baslik):
     st.markdown(f'<div class="bolum">{baslik}</div>', unsafe_allow_html=True)
 
 
+def grafik_goster(fig):
+    """Grafiği gösterir ve figürü kapatır (her yeniden çalıştırmada bellek birikmesini önler)."""
+    st.pyplot(fig)
+    plt.close(fig)
+
+
 # ==========================================
 # RAPORLAMA FONKSİYONLARI
 # ==========================================
@@ -427,6 +451,10 @@ def _deger(v, binlik=True):
 def rapor_girdileri():
     """Rapora yazılacak model bilgileri ve girdi parametreleri."""
     metinler = [("Seçilen Model", model_etiketi)]
+    if geri_donus:
+        metinler.append(
+            ("Uygulanan Model", "Model 4 · Klasik EOQ (sonradan karşılama ekonomik bulunmadığından)")
+        )
     ek = []
     if siparis_ek_var:
         ek.append("Sipariş maliyetine ek maliyet (nakliye vb.)")
@@ -468,7 +496,15 @@ def rapor_notlari():
         "Sunulan değerler, girilen parametreler altında toplam yıllık maliyeti en küçükleyen (optimum) "
         "stok politikasını göstermektedir.",
     ]
-    if "Model 3" in sonradan_karsilama:
+    if geri_donus:
+        esik = pi_esik(D, A + A_ek, h, g_ek, ek_baz)
+        notlar.append(
+            f"Model 3 seçilmiş olmakla birlikte, zamandan bağımsız sonradan karşılama maliyeti "
+            f"(π = {tr_say(pi_sabit)} TL/adet) eşik değerin (≈ {tr_say(esik, 4)} TL/adet) altında "
+            "olmadığından sonradan karşılama ekonomik bulunmamıştır. Bu nedenle yoksatmasız EOQ "
+            "(Model 4) çözümü raporlanmıştır."
+        )
+    elif "Model 3" in sonradan_karsilama:
         notlar.append(
             "Sonradan karşılama (yoksatma) politikası uygulanmıştır; stok tükendiğinde gelen talep "
             "bekletilmekte ve bir sonraki teslimatta karşılanmaktadır."
@@ -648,6 +684,15 @@ def formuller_uret():
     return baslik, [q, b, k]
 
 
+def kosul_formulu():
+    """π > 0 iken sonradan karşılamanın ekonomik olma koşulu (LaTeX)."""
+    A_s = r"(A + A_{ek})" if siparis_ek_var else "A"
+    if depo_ek_var and ek_baz == BAZ_MAKS:
+        return r"\pi < (h+g)\sqrt{\dfrac{2@A@}{D\,(h+2g)}}".replace("@A@", A_s)
+    H = "(h+g)" if depo_ek_var else "h"
+    return r"\pi < \sqrt{\dfrac{2@A@@H@}{D}}".replace("@A@", A_s).replace("@H@", H)
+
+
 sekme_sonuc, sekme_formul = st.tabs(["Sonuçlar", "Model Formülleri"])
 
 # ------------------------------------------
@@ -658,6 +703,14 @@ with sekme_formul:
     st.markdown(formul_baslik)
     for formul in formul_listesi:
         st.latex(formul)
+
+    if "Model 3" in sonradan_karsilama and pi_var_mi:
+        st.markdown("**Sonradan karşılamanın ekonomik olma koşulu**")
+        st.latex(kosul_formulu())
+        st.caption(
+            "Koşul sağlanmazsa (π eşik değere eşit veya büyükse) müşteriyi bekletmek ekonomik değildir; "
+            "sistem bu durumda Model 4 (yoksatmasız EOQ) çözümünü otomatik olarak gösterir."
+        )
 
     st.caption(
         "Simgeler: D yıllık talep, A sipariş maliyeti, A_ek ek sipariş maliyeti, h stokta bulundurma maliyeti, "
@@ -673,6 +726,174 @@ with sekme_formul:
 # ------------------------------------------
 # SEKME: SONUÇLAR
 # ------------------------------------------
+a_toplam = A + A_ek  # Toplam sipariş başına maliyet
+ek_depo_adi = "Ek Depolama Maliyeti (Ī·g)" if ek_baz == BAZ_ORT else "Ek Depolama Maliyeti (I_max·g)"
+geri_donus = False  # Model 3 seçilip sonradan karşılama ekonomik bulunmazsa True olur (Model 4'e geçilir)
+
+
+def model4_goster():
+    """Model 4 (Klasik EOQ) sonuçlarını ekrana yazar; rapor için verileri döndürür."""
+    Q_opt = model4_coz(D, a_toplam, h, g_ek, ek_baz)
+    I_max = Q_opt
+    I_ort = Q_opt / 2
+    T = Q_opt / D
+    T_gun = T * 365
+    N = D / Q_opt
+
+    siparis_mlyt = (D / Q_opt) * A
+    ek_siparis_mlyt = (D / Q_opt) * A_ek
+    stok_mlyt = I_ort * h
+    ek_depo_mlyt = g_ek * (I_ort if ek_baz == BAZ_ORT else I_max)
+    satinalma_mlyt = D * C
+    K_Q = siparis_mlyt + ek_siparis_mlyt + stok_mlyt + ek_depo_mlyt + satinalma_mlyt
+
+    bolum("Temel Sonuçlar")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Optimum Sipariş (Q*)", f"{Q_opt:.2f} adet")
+    c2.metric("Ortalama Stok (Ī)", f"{I_ort:.2f} adet")
+    c3.metric("Çevrim Süresi (T)", f"{T_gun:.1f} gün")
+    c4.metric("Toplam Maliyet K(Q)", f"{K_Q:,.2f} TL")
+
+    st.write("")
+    ozet_md = (
+        f"**Karar Özeti:** En ekonomik çözüm için her **{T_gun:.1f} günde bir** (yılda {N:.1f} kez) "
+        f"yaklaşık **{Q_opt:.0f} adet** sipariş vermelisiniz. Toplam yıllık maliyetiniz **{K_Q:,.2f} TL** olacaktır."
+    )
+    st.success(ozet_md)
+
+    sonuc_listesi = [
+        ("Optimum Sipariş Miktarı (Q*)", Q_opt, "adet"),
+        ("Ortalama Stok Düzeyi (Ī)", I_ort, "adet"),
+        ("Çevrim Süresi (T)", T_gun, "gün"),
+        ("Yıllık Sipariş Sayısı (N)", N, "adet/yıl"),
+        ("Toplam Yıllık Maliyet K(Q)", K_Q, "TL/yıl"),
+    ]
+    ozet_duz = (
+        f"En ekonomik çözüm için her {tr_say(T_gun, 1)} günde bir (yılda {tr_say(N, 1)} kez) "
+        f"yaklaşık {tr_say(Q_opt, 0)} adet sipariş verilmelidir. "
+        f"Toplam yıllık maliyet {tr_say(K_Q)} TL olarak gerçekleşecektir."
+    )
+
+    kalemler = [("Sipariş Verme Maliyeti ((D/Q)·A)", siparis_mlyt)]
+    if siparis_ek_var:
+        kalemler.append(("Ek Sipariş Maliyeti ((D/Q)·A_ek)", ek_siparis_mlyt))
+    kalemler.append(("Stokta Bulundurma Maliyeti ((Q/2)·h)", stok_mlyt))
+    if depo_ek_var:
+        kalemler.append((ek_depo_adi, ek_depo_mlyt))
+    if C > 0:
+        kalemler.append(("Satın Alma Maliyeti (D·C)", satinalma_mlyt))
+
+    bolum("Maliyet Analizi")
+    sol, sag = st.columns([1.1, 1])
+    with sol:
+        st.dataframe(maliyet_tablosu(kalemler, "TOPLAM MALİYET K(Q)", K_Q), hide_index=True, **genis(st.dataframe))
+    with sag:
+        grafik_goster(maliyet_dagilimi_ciz(kalemler))
+
+    bolum("Stok Seviyesi Grafiği")
+    grafik_goster(stok_grafigi_ciz(Q_opt, 0, T, T, 0, "Model 4 (EOQ)"))
+
+    return sonuc_listesi, ozet_duz, kalemler, "TOPLAM MALİYET K(Q)", K_Q
+
+
+def model3_goster(Q_opt, b_opt):
+    """Model 3 (sonradan karşılamalı) sonuçlarını ekrana yazar; rapor için verileri döndürür."""
+    model_baslik = "Model 3 (π > 0)" if pi_var_mi else "Model 3 (π = 0)"
+
+    I_max = Q_opt - b_opt
+    I_ort = ((Q_opt - b_opt) ** 2) / (2 * Q_opt)
+    B_ort = (b_opt ** 2) / (2 * Q_opt)
+
+    t1 = (Q_opt - b_opt) / D
+    t2 = b_opt / D
+    T = t1 + t2
+    N = D / Q_opt
+
+    siparis_mlyt = (D / Q_opt) * A
+    ek_siparis_mlyt = (D / Q_opt) * A_ek
+    stok_mlyt = I_ort * h
+    ek_depo_mlyt = g_ek * (I_ort if ek_baz == BAZ_ORT else I_max)
+    zamana_bagli_mlyt = B_ort * pi_hat
+    zamandan_bagimsiz_mlyt = (D / Q_opt) * pi_sabit * b_opt
+    satinalma_mlyt = D * C
+    K_Qb = (
+        siparis_mlyt
+        + ek_siparis_mlyt
+        + stok_mlyt
+        + ek_depo_mlyt
+        + zamana_bagli_mlyt
+        + zamandan_bagimsiz_mlyt
+        + satinalma_mlyt
+    )
+
+    bolum("Temel Sonuçlar")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Optimum Sipariş (Q*)", f"{Q_opt:.2f} adet")
+    c2.metric("Maks. Yoksatma (b*)", f"{b_opt:.2f} adet")
+    c3.metric("Maks. Stok (Q*-b*)", f"{I_max:.2f} adet")
+    c4.metric("Toplam Maliyet K(Q,b)", f"{K_Qb:,.2f} TL")
+
+    st.write("")
+    c5, c6, c7, c8 = st.columns(4)
+    c5.metric("Ortalama Stok (Ī)", f"{I_ort:.2f} adet")
+    c6.metric("Ort. Yoksatma (B̄)", f"{B_ort:.2f} adet")
+    c7.metric("Stoklu Süre (t1)", f"{t1 * 365:.1f} gün")
+    c8.metric("Yoksatma Süresi (t2)", f"{t2 * 365:.1f} gün")
+
+    st.write("")
+    ozet_md = (
+        f"**Karar Özeti:** Her **{T * 365:.1f} günde bir** (yılda {N:.1f} kez) **{Q_opt:.0f} adet** sipariş vermelisiniz. "
+        f"Stoklarınız **{t1 * 365:.1f} gün** boyunca talebi karşılayacak, kalan **{t2 * 365:.1f} günde** ise en fazla "
+        f"**{b_opt:.0f} adet** talep sonradan karşılanmak üzere bekletilecektir. Toplam yıllık maliyet: **{K_Qb:,.2f} TL**."
+    )
+    st.success(ozet_md)
+
+    sonuc_listesi = [
+        ("Optimum Sipariş Miktarı (Q*)", Q_opt, "adet"),
+        ("Maksimum Yoksatma Miktarı (b*)", b_opt, "adet"),
+        ("Maksimum Stok Düzeyi (Q* - b*)", I_max, "adet"),
+        ("Ortalama Stok Düzeyi (Ī)", I_ort, "adet"),
+        ("Ortalama Yoksatma Düzeyi (B̄)", B_ort, "adet"),
+        ("Stoklu Süre (t1)", t1 * 365, "gün"),
+        ("Yoksatma Süresi (t2)", t2 * 365, "gün"),
+        ("Çevrim Süresi (T)", T * 365, "gün"),
+        ("Yıllık Sipariş Sayısı (N)", N, "adet/yıl"),
+        ("Toplam Yıllık Maliyet K(Q,b)", K_Qb, "TL/yıl"),
+    ]
+    ozet_duz = (
+        f"Her {tr_say(T * 365, 1)} günde bir (yılda {tr_say(N, 1)} kez) {tr_say(Q_opt, 0)} adet sipariş "
+        f"verilmelidir. Stoklar {tr_say(t1 * 365, 1)} gün boyunca talebi karşılayacak; kalan "
+        f"{tr_say(t2 * 365, 1)} günde ise en fazla {tr_say(b_opt, 0)} adet talep sonradan karşılanmak "
+        f"üzere bekletilecektir. Toplam yıllık maliyet {tr_say(K_Qb)} TL olarak gerçekleşecektir."
+    )
+
+    kalemler = [("Sipariş Verme Maliyeti ((D/Q)·A)", siparis_mlyt)]
+    if siparis_ek_var:
+        kalemler.append(("Ek Sipariş Maliyeti ((D/Q)·A_ek)", ek_siparis_mlyt))
+    kalemler.append(("Stokta Bulundurma Maliyeti (Ī·h)", stok_mlyt))
+    if depo_ek_var:
+        kalemler.append((ek_depo_adi, ek_depo_mlyt))
+    kalemler.append(("Zamana Bağlı Sonradan Karş. Maliyeti (B̄·π̂)", zamana_bagli_mlyt))
+    if pi_var_mi:
+        kalemler.append(("Zamandan Bağımsız Sonradan Karş. Maliyeti ((D/Q)·π·b)", zamandan_bagimsiz_mlyt))
+    if C > 0:
+        kalemler.append(("Satın Alma Maliyeti (D·C)", satinalma_mlyt))
+
+    bolum("Maliyet Analizi")
+    sol, sag = st.columns([1.1, 1])
+    with sol:
+        st.dataframe(
+            maliyet_tablosu(kalemler, "TOPLAM MALİYET K(Q,b)", K_Qb), hide_index=True, **genis(st.dataframe)
+        )
+    with sag:
+        grafik_goster(maliyet_dagilimi_ciz(kalemler))
+
+    bolum("Stok Seviyesi Grafiği")
+    grafik_goster(stok_grafigi_ciz(Q_opt, b_opt, T, t1, t2, model_baslik))
+
+    return sonuc_listesi, ozet_duz, kalemler, "TOPLAM MALİYET K(Q,b)", K_Qb
+
+
 with sekme_sonuc:
     if not st.session_state.get("hesaplandi", False):
         st.markdown(
@@ -687,191 +908,37 @@ with sekme_sonuc:
         )
         st.stop()
 
-    a_toplam = A + A_ek  # Toplam sipariş başına maliyet
-    ek_depo_adi = "Ek Depolama Maliyeti (Ī·g)" if ek_baz == BAZ_ORT else "Ek Depolama Maliyeti (I_max·g)"
-
     # --- MODEL 4 (KLASİK EOQ) ---
     if "Model 4" in sonradan_karsilama:
-        Q_opt = model4_coz(D, a_toplam, h, g_ek, ek_baz)
-        I_max = Q_opt
-        I_ort = Q_opt / 2
-        T = Q_opt / D
-        T_gun = T * 365
-        N = D / Q_opt
-
-        siparis_mlyt = (D / Q_opt) * A
-        ek_siparis_mlyt = (D / Q_opt) * A_ek
-        stok_mlyt = I_ort * h
-        ek_depo_mlyt = g_ek * (I_ort if ek_baz == BAZ_ORT else I_max)
-        satinalma_mlyt = D * C
-        K_Q = siparis_mlyt + ek_siparis_mlyt + stok_mlyt + ek_depo_mlyt + satinalma_mlyt
-
-        bolum("Temel Sonuçlar")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Optimum Sipariş (Q*)", f"{Q_opt:.2f} adet")
-        c2.metric("Ortalama Stok (Ī)", f"{I_ort:.2f} adet")
-        c3.metric("Çevrim Süresi (T)", f"{T_gun:.1f} gün")
-        c4.metric("Toplam Maliyet K(Q)", f"{K_Q:,.2f} TL")
-
-        st.write("")
-        ozet_md = (
-            f"**Karar Özeti:** En ekonomik çözüm için her **{T_gun:.1f} günde bir** (yılda {N:.1f} kez) "
-            f"yaklaşık **{Q_opt:.0f} adet** sipariş vermelisiniz. Toplam yıllık maliyetiniz **{K_Q:,.2f} TL** olacaktır."
-        )
-        st.success(ozet_md)
-
-        sonuc_listesi = [
-            ("Optimum Sipariş Miktarı (Q*)", Q_opt, "adet"),
-            ("Ortalama Stok Düzeyi (Ī)", I_ort, "adet"),
-            ("Çevrim Süresi (T)", T_gun, "gün"),
-            ("Yıllık Sipariş Sayısı (N)", N, "adet/yıl"),
-            ("Toplam Yıllık Maliyet K(Q)", K_Q, "TL/yıl"),
-        ]
-        toplam_adi, toplam_tutar = "TOPLAM MALİYET K(Q)", K_Q
-        ozet_duz = (
-            f"En ekonomik çözüm için her {tr_say(T_gun, 1)} günde bir (yılda {tr_say(N, 1)} kez) "
-            f"yaklaşık {tr_say(Q_opt, 0)} adet sipariş verilmelidir. "
-            f"Toplam yıllık maliyet {tr_say(K_Q)} TL olarak gerçekleşecektir."
-        )
-
-        kalemler = [("Sipariş Verme Maliyeti ((D/Q)·A)", siparis_mlyt)]
-        if siparis_ek_var:
-            kalemler.append(("Ek Sipariş Maliyeti ((D/Q)·A_ek)", ek_siparis_mlyt))
-        kalemler.append(("Stokta Bulundurma Maliyeti ((Q/2)·h)", stok_mlyt))
-        if depo_ek_var:
-            kalemler.append((ek_depo_adi, ek_depo_mlyt))
-        if C > 0:
-            kalemler.append(("Satın Alma Maliyeti (D·C)", satinalma_mlyt))
-
-        bolum("Maliyet Analizi")
-        sol, sag = st.columns([1.1, 1])
-        with sol:
-            st.dataframe(
-                maliyet_tablosu(kalemler, "TOPLAM MALİYET K(Q)", K_Q), hide_index=True, **genis(st.dataframe)
-            )
-        with sag:
-            st.pyplot(maliyet_dagilimi_ciz(kalemler))
-
-        bolum("Stok Seviyesi Grafiği")
-        st.pyplot(stok_grafigi_ciz(Q_opt, 0, T, T, 0, "Model 4 (EOQ)"))
+        rapor_verisi = model4_goster()
 
     # --- MODEL 3 (SONRADAN KARŞILAMALI PERAKENDECİ MODELİ) ---
     else:
         Q_opt, b_opt, hata = model3_coz(D, a_toplam, h, g_ek, ek_baz, pi_hat, pi_sabit)
 
-        if hata == "ekonomik_degil":
-            st.error(
-                "**Uyarı:** Girilen zamandan bağımsız sonradan karşılama maliyeti (π) ve/veya ek maliyetler nedeniyle "
-                "sonradan karşılama yapmak ekonomik değildir (kök içi negatif/sıfır). "
-                "Bu problemde **Model 4 (Yoksatmasız EOQ)** kullanmalısınız."
-            )
-            st.stop()
         if hata == "stok_yok":
             st.error(
                 "**Uyarı:** Ek depolama maliyeti (g), zamana bağlı sonradan karşılama maliyetine (π̂) göre çok yüksek "
-                "olduğundan optimum çözümde elde stok bulundurulmamaktadır (b* ≥ Q*). "
+                "olduğundan optimum çözümde elde stok bulundurulmamaktadır. "
                 "Lütfen g ve π̂ değerlerini kontrol ediniz."
             )
             st.stop()
-        if b_opt <= 0:
+
+        if hata == "ekonomik_degil" or b_opt <= 1e-9 * Q_opt:
+            # b* ≤ 0: müşteriyi bekletmek ekonomik değil → optimum b* = 0, yani Model 4 çözümü
+            geri_donus = True
+            esik = pi_esik(D, a_toplam, h, g_ek, ek_baz)
             st.warning(
-                "**Uyarı:** Hesaplanan b* ≤ 0 çıktı. Bu π değeriyle müşteriyi bekletmek (sonradan karşılama) "
-                "ekonomik değildir; sistem otomatik olarak yoksatmasız çözüme (Model 4) yakınsar."
+                f"**Sonradan karşılama bu girdilerle ekonomik değildir.** Zamandan bağımsız sonradan karşılama "
+                f"maliyeti (π = {tr_say(pi_sabit)} TL/adet), eşik değere (≈ {tr_say(esik, 4)} TL/adet) eşit veya "
+                f"üzerinde olduğundan müşteriyi bekletmek maliyeti artırır. Optimum politika sonradan karşılama "
+                f"yapmamaktır; aşağıda **Model 4 (Klasik EOQ)** çözümü gösterilmektedir."
             )
-            st.stop()
-        model_baslik = "Model 3 (π > 0)" if pi_var_mi else "Model 3 (π = 0)"
+            rapor_verisi = model4_goster()
+        else:
+            rapor_verisi = model3_goster(Q_opt, b_opt)
 
-        I_max = Q_opt - b_opt
-        I_ort = ((Q_opt - b_opt) ** 2) / (2 * Q_opt)
-        B_ort = (b_opt ** 2) / (2 * Q_opt)
-
-        t1 = (Q_opt - b_opt) / D
-        t2 = b_opt / D
-        T = t1 + t2
-        N = D / Q_opt
-
-        siparis_mlyt = (D / Q_opt) * A
-        ek_siparis_mlyt = (D / Q_opt) * A_ek
-        stok_mlyt = I_ort * h
-        ek_depo_mlyt = g_ek * (I_ort if ek_baz == BAZ_ORT else I_max)
-        zamana_bagli_mlyt = B_ort * pi_hat
-        zamandan_bagimsiz_mlyt = (D / Q_opt) * pi_sabit * b_opt
-        satinalma_mlyt = D * C
-        K_Qb = (
-            siparis_mlyt
-            + ek_siparis_mlyt
-            + stok_mlyt
-            + ek_depo_mlyt
-            + zamana_bagli_mlyt
-            + zamandan_bagimsiz_mlyt
-            + satinalma_mlyt
-        )
-
-        bolum("Temel Sonuçlar")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Optimum Sipariş (Q*)", f"{Q_opt:.2f} adet")
-        c2.metric("Maks. Yoksatma (b*)", f"{b_opt:.2f} adet")
-        c3.metric("Maks. Stok (Q*-b*)", f"{I_max:.2f} adet")
-        c4.metric("Toplam Maliyet K(Q,b)", f"{K_Qb:,.2f} TL")
-
-        st.write("")
-        c5, c6, c7, c8 = st.columns(4)
-        c5.metric("Ortalama Stok (Ī)", f"{I_ort:.2f} adet")
-        c6.metric("Ort. Yoksatma (B̄)", f"{B_ort:.2f} adet")
-        c7.metric("Stoklu Süre (t1)", f"{t1 * 365:.1f} gün")
-        c8.metric("Yoksatma Süresi (t2)", f"{t2 * 365:.1f} gün")
-
-        st.write("")
-        ozet_md = (
-            f"**Karar Özeti:** Her **{T * 365:.1f} günde bir** (yılda {N:.1f} kez) **{Q_opt:.0f} adet** sipariş vermelisiniz. "
-            f"Stoklarınız **{t1 * 365:.1f} gün** boyunca talebi karşılayacak, kalan **{t2 * 365:.1f} günde** ise en fazla "
-            f"**{b_opt:.0f} adet** talep sonradan karşılanmak üzere bekletilecektir. Toplam yıllık maliyet: **{K_Qb:,.2f} TL**."
-        )
-        st.success(ozet_md)
-
-        sonuc_listesi = [
-            ("Optimum Sipariş Miktarı (Q*)", Q_opt, "adet"),
-            ("Maksimum Yoksatma Miktarı (b*)", b_opt, "adet"),
-            ("Maksimum Stok Düzeyi (Q* - b*)", I_max, "adet"),
-            ("Ortalama Stok Düzeyi (Ī)", I_ort, "adet"),
-            ("Ortalama Yoksatma Düzeyi (B̄)", B_ort, "adet"),
-            ("Stoklu Süre (t1)", t1 * 365, "gün"),
-            ("Yoksatma Süresi (t2)", t2 * 365, "gün"),
-            ("Çevrim Süresi (T)", T * 365, "gün"),
-            ("Yıllık Sipariş Sayısı (N)", N, "adet/yıl"),
-            ("Toplam Yıllık Maliyet K(Q,b)", K_Qb, "TL/yıl"),
-        ]
-        toplam_adi, toplam_tutar = "TOPLAM MALİYET K(Q,b)", K_Qb
-        ozet_duz = (
-            f"Her {tr_say(T * 365, 1)} günde bir (yılda {tr_say(N, 1)} kez) {tr_say(Q_opt, 0)} adet sipariş "
-            f"verilmelidir. Stoklar {tr_say(t1 * 365, 1)} gün boyunca talebi karşılayacak; kalan "
-            f"{tr_say(t2 * 365, 1)} günde ise en fazla {tr_say(b_opt, 0)} adet talep sonradan karşılanmak "
-            f"üzere bekletilecektir. Toplam yıllık maliyet {tr_say(K_Qb)} TL olarak gerçekleşecektir."
-        )
-
-        kalemler = [("Sipariş Verme Maliyeti ((D/Q)·A)", siparis_mlyt)]
-        if siparis_ek_var:
-            kalemler.append(("Ek Sipariş Maliyeti ((D/Q)·A_ek)", ek_siparis_mlyt))
-        kalemler.append(("Stokta Bulundurma Maliyeti (Ī·h)", stok_mlyt))
-        if depo_ek_var:
-            kalemler.append((ek_depo_adi, ek_depo_mlyt))
-        kalemler.append(("Zamana Bağlı Sonradan Karş. Maliyeti (B̄·π̂)", zamana_bagli_mlyt))
-        if pi_var_mi:
-            kalemler.append(("Zamandan Bağımsız Sonradan Karş. Maliyeti ((D/Q)·π·b)", zamandan_bagimsiz_mlyt))
-        if C > 0:
-            kalemler.append(("Satın Alma Maliyeti (D·C)", satinalma_mlyt))
-
-        bolum("Maliyet Analizi")
-        sol, sag = st.columns([1.1, 1])
-        with sol:
-            st.dataframe(
-                maliyet_tablosu(kalemler, "TOPLAM MALİYET K(Q,b)", K_Qb), hide_index=True, **genis(st.dataframe)
-            )
-        with sag:
-            st.pyplot(maliyet_dagilimi_ciz(kalemler))
-
-        bolum("Stok Seviyesi Grafiği")
-        st.pyplot(stok_grafigi_ciz(Q_opt, b_opt, T, t1, t2, model_baslik))
+    sonuc_listesi, ozet_duz, kalemler, toplam_adi, toplam_tutar = rapor_verisi
 
     # --- RAPORLAMA (her iki model için ortak) ---
     bolum("Raporlama")
