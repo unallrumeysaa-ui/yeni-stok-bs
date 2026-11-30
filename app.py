@@ -4,6 +4,7 @@ import io
 import math
 import textwrap
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -75,6 +76,16 @@ def model3_coz(D, a, h, g, baz, pi_hat, pi):
         Q = math.sqrt(kok_ici) * math.sqrt((h_e + pi_hat) / pi_hat)
         b = (h_e * Q - pi * D) / (h_e + pi_hat)
     return Q, b, None
+
+
+def tam_sayiya_yuvarla(x):
+    """Yarım yukarı yuvarlama: ondalık kısım 0,5 ve üzeriyse bir üst, 0,5'ten küçükse bir alt
+    tam sayıya yuvarlar (ör. 182,5 → 183 ; 182,49 → 182).
+    Python'un round() fonksiyonu ve f"{x:.0f}" biçimi 'bankacı yuvarlaması' yaptığından
+    (182,5 → 182) Decimal + ROUND_HALF_UP kullanılır. round(x, 9) adımı kayan nokta
+    hatalarını temizler (ör. 182,49999999999997 → 182,5)."""
+    return int(Decimal(repr(round(x, 9))).to_integral_value(rounding=ROUND_HALF_UP))
+
 
 # ==========================================
 # KURUMSAL TEMA (CSS)
@@ -277,7 +288,7 @@ with st.sidebar:
         )
         i_oran = i_yuzde / 100.0
         h = i_oran * C
-        st.info(f"Hesaplanan h = i × C = {i_oran:.2f} × {C:.2f} = **{h:.4f} TL/adet-yıl**")
+        st.info(f"Hesaplanan h = i × C = {i_oran:.2f} × {C:.2f} = *{h:.4f} TL/adet-yıl*")
 
     if "Model 3" in sonradan_karsilama:
         pi_hat = st.number_input(
@@ -421,7 +432,11 @@ def rapor_zamani():
 
 
 def _deger(v, binlik=True):
-    return v if isinstance(v, str) else tr_say(v, binlik=binlik)
+    if isinstance(v, str):
+        return v
+    if isinstance(v, int):  # Tam sayıya yuvarlanmış değerler (Q*, b*, Q*-b*) ondalıksız yazılır
+        return tr_say(v, 0, binlik=binlik)
+    return tr_say(v, binlik=binlik)
 
 
 def rapor_girdileri():
@@ -462,11 +477,14 @@ def rapor_girdileri():
 
 
 def rapor_notlari():
+    yuvarlanan = "Q* ve b*" if "Model 3" in sonradan_karsilama else "Q*"
     notlar = [
         "Hesaplamalar yıl 365 gün esas alınarak yapılmıştır. Talebin sabit ve önceden bilindiği, "
         "siparişlerin verildiği anda teslim alındığı varsayılmıştır.",
         "Sunulan değerler, girilen parametreler altında toplam yıllık maliyeti en küçükleyen (optimum) "
         "stok politikasını göstermektedir.",
+        f"{yuvarlanan} en yakın tam sayıya yuvarlanmıştır (ondalık kısım 0,5 ve üzeri ise yukarı, 0,5'ten "
+        "küçük ise aşağı). Diğer tüm göstergeler ve maliyetler yuvarlanmış değerler üzerinden hesaplanmıştır.",
     ]
     if "Model 3" in sonradan_karsilama:
         notlar.append(
@@ -611,7 +629,7 @@ def formuller_uret():
     maks = depo_ek_var and ek_baz == BAZ_MAKS
 
     if "Model 4" in sonradan_karsilama:
-        baslik = "**Model 4 - Klasik EOQ (sonradan karşılama yok)**"
+        baslik = "*Model 4 - Klasik EOQ (sonradan karşılama yok)*"
         H = "h" if not depo_ek_var else ("(h+2g)" if maks else "(h+g)")
         q = r"Q^* = \sqrt{\dfrac{2@A@D}{@H@}}".replace("@A@", A_s).replace("@H@", H)
         k = r"K(Q) = \dfrac{D}{Q}@A@ + \dfrac{Q}{2}h".replace("@A@", A_s)
@@ -620,7 +638,7 @@ def formuller_uret():
         k += " + DC"
         return baslik, [q, k]
 
-    baslik = "**Model 3 - Perakendeci Modeli (π > 0)**" if pi_var_mi else "**Model 3 - Perakendeci Modeli (π = 0)**"
+    baslik = "*Model 3 - Perakendeci Modeli (π > 0)" if pi_var_mi else "Model 3 - Perakendeci Modeli (π = 0)*"
     if not maks:
         H = "(h+g)" if depo_ek_var else "h"
         if pi_var_mi:
@@ -692,7 +710,9 @@ with sekme_sonuc:
 
     # --- MODEL 4 (KLASİK EOQ) ---
     if "Model 4" in sonradan_karsilama:
-        Q_opt = model4_coz(D, a_toplam, h, g_ek, ek_baz)
+        Q_surekli = model4_coz(D, a_toplam, h, g_ek, ek_baz)
+        # Q* tam sayıya yuvarlanır (en az 1 adet); diğer tüm göstergeler bu değerle hesaplanır
+        Q_opt = max(1, tam_sayiya_yuvarla(Q_surekli))
         I_max = Q_opt
         I_ort = Q_opt / 2
         T = Q_opt / D
@@ -708,15 +728,16 @@ with sekme_sonuc:
 
         bolum("Temel Sonuçlar")
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Optimum Sipariş (Q*)", f"{Q_opt:.2f} adet")
+        c1.metric("Optimum Sipariş (Q*)", f"{Q_opt} adet", help=f"Yuvarlama öncesi değer: {Q_surekli:.4f}")
         c2.metric("Ortalama Stok (Ī)", f"{I_ort:.2f} adet")
         c3.metric("Çevrim Süresi (T)", f"{T_gun:.1f} gün")
         c4.metric("Toplam Maliyet K(Q)", f"{K_Q:,.2f} TL")
+        st.caption("Q* tam sayıya yuvarlanmıştır; diğer göstergeler ve maliyetler bu değer üzerinden hesaplanmıştır.")
 
         st.write("")
         ozet_md = (
-            f"**Karar Özeti:** En ekonomik çözüm için her **{T_gun:.1f} günde bir** (yılda {N:.1f} kez) "
-            f"yaklaşık **{Q_opt:.0f} adet** sipariş vermelisiniz. Toplam yıllık maliyetiniz **{K_Q:,.2f} TL** olacaktır."
+            f"*Karar Özeti:* En ekonomik çözüm için her *{T_gun:.1f} günde bir* (yılda {N:.1f} kez) "
+            f"*{Q_opt} adet* sipariş vermelisiniz. Toplam yıllık maliyetiniz *{K_Q:,.2f} TL* olacaktır."
         )
         st.success(ozet_md)
 
@@ -730,7 +751,7 @@ with sekme_sonuc:
         toplam_adi, toplam_tutar = "TOPLAM MALİYET K(Q)", K_Q
         ozet_duz = (
             f"En ekonomik çözüm için her {tr_say(T_gun, 1)} günde bir (yılda {tr_say(N, 1)} kez) "
-            f"yaklaşık {tr_say(Q_opt, 0)} adet sipariş verilmelidir. "
+            f"{tr_say(Q_opt, 0)} adet sipariş verilmelidir. "
             f"Toplam yıllık maliyet {tr_say(K_Q)} TL olarak gerçekleşecektir."
         )
 
@@ -757,29 +778,33 @@ with sekme_sonuc:
 
     # --- MODEL 3 (SONRADAN KARŞILAMALI PERAKENDECİ MODELİ) ---
     else:
-        Q_opt, b_opt, hata = model3_coz(D, a_toplam, h, g_ek, ek_baz, pi_hat, pi_sabit)
+        Q_surekli, b_surekli, hata = model3_coz(D, a_toplam, h, g_ek, ek_baz, pi_hat, pi_sabit)
 
         if hata == "ekonomik_degil":
             st.error(
-                "**Uyarı:** Girilen zamandan bağımsız sonradan karşılama maliyeti (π) ve/veya ek maliyetler nedeniyle "
+                "*Uyarı:* Girilen zamandan bağımsız sonradan karşılama maliyeti (π) ve/veya ek maliyetler nedeniyle "
                 "sonradan karşılama yapmak ekonomik değildir (kök içi negatif/sıfır). "
-                "Bu problemde **Model 4 (Yoksatmasız EOQ)** kullanmalısınız."
+                "Bu problemde *Model 4 (Yoksatmasız EOQ)* kullanmalısınız."
             )
             st.stop()
         if hata == "stok_yok":
             st.error(
-                "**Uyarı:** Ek depolama maliyeti (g), zamana bağlı sonradan karşılama maliyetine (π̂) göre çok yüksek "
+                "*Uyarı:* Ek depolama maliyeti (g), zamana bağlı sonradan karşılama maliyetine (π̂) göre çok yüksek "
                 "olduğundan optimum çözümde elde stok bulundurulmamaktadır (b* ≥ Q*). "
                 "Lütfen g ve π̂ değerlerini kontrol ediniz."
             )
             st.stop()
-        if b_opt <= 0:
+        if b_surekli <= 0:
             st.warning(
-                "**Uyarı:** Hesaplanan b* ≤ 0 çıktı. Bu π değeriyle müşteriyi bekletmek (sonradan karşılama) "
+                "*Uyarı:* Hesaplanan b* ≤ 0 çıktı. Bu π değeriyle müşteriyi bekletmek (sonradan karşılama) "
                 "ekonomik değildir; sistem otomatik olarak yoksatmasız çözüme (Model 4) yakınsar."
             )
             st.stop()
         model_baslik = "Model 3 (π > 0)" if pi_var_mi else "Model 3 (π = 0)"
+
+        # Q* ve b* tam sayıya yuvarlanır (Q* en az 1 adet); diğer tüm göstergeler bu değerlerle hesaplanır
+        Q_opt = max(1, tam_sayiya_yuvarla(Q_surekli))
+        b_opt = tam_sayiya_yuvarla(b_surekli)
 
         I_max = Q_opt - b_opt
         I_ort = ((Q_opt - b_opt) ** 2) / (2 * Q_opt)
@@ -809,9 +834,9 @@ with sekme_sonuc:
 
         bolum("Temel Sonuçlar")
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Optimum Sipariş (Q*)", f"{Q_opt:.2f} adet")
-        c2.metric("Maks. Yoksatma (b*)", f"{b_opt:.2f} adet")
-        c3.metric("Maks. Stok (Q*-b*)", f"{I_max:.2f} adet")
+        c1.metric("Optimum Sipariş (Q*)", f"{Q_opt} adet", help=f"Yuvarlama öncesi değer: {Q_surekli:.4f}")
+        c2.metric("Maks. Yoksatma (b*)", f"{b_opt} adet", help=f"Yuvarlama öncesi değer: {b_surekli:.4f}")
+        c3.metric("Maks. Stok (Q*-b*)", f"{I_max} adet")
         c4.metric("Toplam Maliyet K(Q,b)", f"{K_Qb:,.2f} TL")
 
         st.write("")
@@ -820,12 +845,15 @@ with sekme_sonuc:
         c6.metric("Ort. Yoksatma (B̄)", f"{B_ort:.2f} adet")
         c7.metric("Stoklu Süre (t1)", f"{t1 * 365:.1f} gün")
         c8.metric("Yoksatma Süresi (t2)", f"{t2 * 365:.1f} gün")
+        st.caption(
+            "Q* ve b* tam sayıya yuvarlanmıştır; diğer göstergeler ve maliyetler bu değerler üzerinden hesaplanmıştır."
+        )
 
         st.write("")
         ozet_md = (
-            f"**Karar Özeti:** Her **{T * 365:.1f} günde bir** (yılda {N:.1f} kez) **{Q_opt:.0f} adet** sipariş vermelisiniz. "
-            f"Stoklarınız **{t1 * 365:.1f} gün** boyunca talebi karşılayacak, kalan **{t2 * 365:.1f} günde** ise en fazla "
-            f"**{b_opt:.0f} adet** talep sonradan karşılanmak üzere bekletilecektir. Toplam yıllık maliyet: **{K_Qb:,.2f} TL**."
+            f"*Karar Özeti:* Her *{T * 365:.1f} günde bir* (yılda {N:.1f} kez) *{Q_opt} adet* sipariş vermelisiniz. "
+            f"Stoklarınız *{t1 * 365:.1f} gün* boyunca talebi karşılayacak, kalan *{t2 * 365:.1f} günde* ise en fazla "
+            f"*{b_opt} adet* talep sonradan karşılanmak üzere bekletilecektir. Toplam yıllık maliyet: *{K_Qb:,.2f} TL*."
         )
         st.success(ozet_md)
 
