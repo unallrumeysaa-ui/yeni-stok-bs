@@ -33,6 +33,13 @@ SECENEK_DEPO = "Depolama maliyetine ek maliyet (stok seviyesi üzerinden hesapla
 BAZ_ORT = "Ortalama stok üzerinden (Ī)"
 BAZ_MAKS = "Maksimum stok üzerinden (I_max)"
 
+# Para birimleri: kod -> (seçenek etiketi, rapordaki adı)
+PARA_BIRIMLERI = {
+    "TL": ("₺ TL", "Türk Lirası (TL)"),
+    "USD": ("$ USD", "ABD Doları (USD)"),
+    "EUR": ("€ EUR", "Euro (EUR)"),
+}
+
 
 def genis(fonk):
     """Streamlit sürümüne göre tam genişlik parametresini döndürür."""
@@ -44,9 +51,23 @@ def genis(fonk):
     return {"use_container_width": True}
 
 
+def _degeri_sakla(anahtar):
+    st.session_state[anahtar] = st.session_state["_" + anahtar]
+
+
+def sayi_girisi(etiket, anahtar, varsayilan, **kwargs):
+    """Etiketi değişse de (ör. para birimi değiştirildiğinde) girilen değeri koruyan st.number_input.
+    Bazı Streamlit sürümleri etiketi değişen alanı yeni alan sayıp sıfırladığından değer kalıcı bir
+    anahtarda saklanır ve her çalıştırmada alana geri yüklenir (Streamlit belgelerindeki yöntem)."""
+    if anahtar not in st.session_state:
+        st.session_state[anahtar] = varsayilan
+    st.session_state["_" + anahtar] = st.session_state[anahtar]
+    return st.number_input(etiket, key="_" + anahtar, on_change=_degeri_sakla, args=(anahtar,), **kwargs)
+
+
 # ==========================================
 # OPTİMİZASYON FONKSİYONLARI
-# a : toplam sipariş maliyeti (A + A_ek), g : ek depolama maliyeti [TL/adet-yıl]
+# a : toplam sipariş maliyeti (A + A_ek), g : ek depolama maliyeti [para birimi/adet-yıl]
 # ==========================================
 def model4_coz(D, a, h, g, baz):
     """Model 4 (Klasik EOQ). Ortalama stok tabanında h_etkin = h + g,
@@ -256,8 +277,17 @@ with st.sidebar:
     st.divider()
     st.markdown("### 2. Adım: İşletme ve Maliyet Parametreleri")
 
+    pb = st.radio(
+        "Para birimi",
+        tuple(PARA_BIRIMLERI),
+        format_func=lambda kod: PARA_BIRIMLERI[kod][0],
+        horizontal=True,
+        help="Tüm maliyetleri seçilen para biriminde girin; kur dönüşümü yapılmaz. Para birimi Q* ve b*'yi "
+        "değiştirmez, yalnızca maliyetlerin hangi birimle gösterileceğini belirler.",
+    )
+
     D = st.number_input("Yıllık Talep (D) [adet/yıl]", min_value=0.01, value=1000.0, step=50.0)
-    A = st.number_input("Sipariş Verme Maliyeti (A) [TL/sipariş]", min_value=0.01, value=100.0, step=10.0)
+    A = sayi_girisi(f"Sipariş Verme Maliyeti (A) [{pb}/sipariş]", "A", 100.0, min_value=0.01, step=10.0)
 
     h_durumu = st.radio(
         "Depolama maliyeti (h) hangi esasa göre belirlensin?",
@@ -268,16 +298,17 @@ with st.sidebar:
     )
 
     if "doğrudan" in h_durumu:
-        h = st.number_input("Stokta Bulundurma Maliyeti (h) [TL/adet-yıl]", min_value=0.01, value=5.0, step=0.5)
-        C = st.number_input(
-            "Birim Satın Alma Maliyeti (C) [TL/adet] (Opsiyonel)",
+        h = sayi_girisi(f"Stokta Bulundurma Maliyeti (h) [{pb}/adet-yıl]", "h", 5.0, min_value=0.01, step=0.5)
+        C = sayi_girisi(
+            f"Birim Satın Alma Maliyeti (C) [{pb}/adet] (Opsiyonel)",
+            "C_opsiyonel",
+            0.0,
             min_value=0.0,
-            value=0.0,
             step=1.0,
             help="Problemde satın alma maliyeti verilmemişse veya toplama dahil edilmeyecekse 0 bırakın.",
         )
     else:
-        C = st.number_input("Birim Satın Alma Maliyeti (C) [TL/adet]", min_value=0.01, value=25.0, step=1.0)
+        C = sayi_girisi(f"Birim Satın Alma Maliyeti (C) [{pb}/adet]", "C", 25.0, min_value=0.01, step=1.0)
         i_yuzde = st.number_input(
             "Stokta Bulundurma Maliyet Oranı (i) [%]",
             min_value=0.01,
@@ -288,15 +319,15 @@ with st.sidebar:
         )
         i_oran = i_yuzde / 100.0
         h = i_oran * C
-        st.info(f"Hesaplanan h = i × C = {i_oran:.2f} × {C:.2f} = *{h:.4f} TL/adet-yıl*")
+        st.info(f"Hesaplanan h = i × C = {i_oran:.2f} × {C:.2f} = *{h:.4f} {pb}/adet-yıl*")
 
     if "Model 3" in sonradan_karsilama:
-        pi_hat = st.number_input(
-            "Zamana Bağlı Sonradan Karşılama Maliyeti (π̂) [TL/adet-yıl]", min_value=0.01, value=15.0, step=1.0
+        pi_hat = sayi_girisi(
+            f"Zamana Bağlı Sonradan Karşılama Maliyeti (π̂) [{pb}/adet-yıl]", "pi_hat", 15.0, min_value=0.01, step=1.0
         )
         if pi_var_mi:
-            pi_sabit = st.number_input(
-                "Zamandan Bağımsız Sonradan Karşılama Maliyeti (π) [TL/adet]", min_value=0.0, value=2.0, step=0.5
+            pi_sabit = sayi_girisi(
+                f"Zamandan Bağımsız Sonradan Karşılama Maliyeti (π) [{pb}/adet]", "pi", 2.0, min_value=0.0, step=0.5
             )
         else:
             pi_sabit = 0.0
@@ -319,18 +350,20 @@ with st.sidebar:
     ek_baz = BAZ_ORT
 
     if siparis_ek_var:
-        A_ek = st.number_input(
-            "Ek Sipariş Maliyeti (A_ek) [TL/sipariş]",
+        A_ek = sayi_girisi(
+            f"Ek Sipariş Maliyeti (A_ek) [{pb}/sipariş]",
+            "A_ek",
+            50.0,
             min_value=0.0,
-            value=50.0,
             step=10.0,
             help="Nakliye, gümrükleme gibi her siparişte oluşan ek maliyet. Yıllık tutar (D/Q)·A_ek olarak hesaplanır.",
         )
     if depo_ek_var:
-        g_ek = st.number_input(
-            "Ek Depolama Maliyeti (g) [TL/adet-yıl]",
+        g_ek = sayi_girisi(
+            f"Ek Depolama Maliyeti (g) [{pb}/adet-yıl]",
+            "g",
+            1.0,
             min_value=0.0,
-            value=1.0,
             step=0.5,
             help="Ek depo kiralama, sigorta gibi stok miktarına bağlı ek maliyet.",
         )
@@ -387,7 +420,7 @@ def maliyet_dagilimi_ciz(satirlar):
     renkler = [MAVI, ACIK_MAVI, KIRMIZI, "#E0A458", "#6C8EAD", "#4A7C59", "#7A5C99"][: len(satirlar)]
     cubuklar = ax.barh(adlar[::-1], tutarlar[::-1], color=renkler[::-1])
     ax.bar_label(cubuklar, labels=[f"{t:,.2f}" for t in tutarlar[::-1]], padding=4, color=LACIVERT, fontsize=9)
-    ax.set_xlabel("TL / Yıl", color=GRI)
+    ax.set_xlabel(f"{pb} / Yıl", color=GRI)
     ax.set_title("Yıllık Maliyet Dağılımı", color=LACIVERT, fontweight="bold", loc="left")
     for yon in ("top", "right"):
         ax.spines[yon].set_visible(False)
@@ -406,7 +439,7 @@ def maliyet_tablosu(kalemler, toplam_adi, toplam):
         oran = (tutar / toplam * 100) if toplam > 0 else 0.0
         satirlar.append([ad, f"{tutar:,.2f}", f"%{oran:.1f}"])
     satirlar.append([toplam_adi, f"{toplam:,.2f}", "%100.0"])
-    return pd.DataFrame(satirlar, columns=["Maliyet Kalemi", "Tutar (TL/Yıl)", "Pay"])
+    return pd.DataFrame(satirlar, columns=["Maliyet Kalemi", f"Tutar ({pb}/Yıl)", "Pay"])
 
 
 def bolum(baslik):
@@ -441,7 +474,7 @@ def _deger(v, binlik=True):
 
 def rapor_girdileri():
     """Rapora yazılacak model bilgileri ve girdi parametreleri."""
-    metinler = [("Seçilen Model", model_etiketi)]
+    metinler = [("Seçilen Model", model_etiketi), ("Para Birimi", PARA_BIRIMLERI[pb][1])]
     ek = []
     if siparis_ek_var:
         ek.append("Sipariş maliyetine ek maliyet (nakliye vb.)")
@@ -455,24 +488,24 @@ def rapor_girdileri():
 
     sayilar = [
         ("Yıllık Talep (D)", D, "adet/yıl"),
-        ("Sipariş Verme Maliyeti (A)", A, "TL/sipariş"),
+        ("Sipariş Verme Maliyeti (A)", A, f"{pb}/sipariş"),
     ]
     if "doğrudan" in h_durumu:
-        sayilar.append(("Stokta Bulundurma Maliyeti (h)", h, "TL/adet-yıl"))
+        sayilar.append(("Stokta Bulundurma Maliyeti (h)", h, f"{pb}/adet-yıl"))
         if C > 0:
-            sayilar.append(("Birim Satın Alma Maliyeti (C)", C, "TL/adet"))
+            sayilar.append(("Birim Satın Alma Maliyeti (C)", C, f"{pb}/adet"))
     else:
-        sayilar.append(("Birim Satın Alma Maliyeti (C)", C, "TL/adet"))
+        sayilar.append(("Birim Satın Alma Maliyeti (C)", C, f"{pb}/adet"))
         sayilar.append(("Stokta Bulundurma Maliyet Oranı (i)", i_yuzde, "%"))
-        sayilar.append(("Stokta Bulundurma Maliyeti (h = i × C)", h, "TL/adet-yıl"))
+        sayilar.append(("Stokta Bulundurma Maliyeti (h = i × C)", h, f"{pb}/adet-yıl"))
     if "Model 3" in sonradan_karsilama:
-        sayilar.append(("Zamana Bağlı Sonradan Karşılama Maliyeti (π̂)", pi_hat, "TL/adet-yıl"))
+        sayilar.append(("Zamana Bağlı Sonradan Karşılama Maliyeti (π̂)", pi_hat, f"{pb}/adet-yıl"))
         if pi_var_mi:
-            sayilar.append(("Zamandan Bağımsız Sonradan Karşılama Maliyeti (π)", pi_sabit, "TL/adet"))
+            sayilar.append(("Zamandan Bağımsız Sonradan Karşılama Maliyeti (π)", pi_sabit, f"{pb}/adet"))
     if siparis_ek_var:
-        sayilar.append(("Ek Sipariş Maliyeti (A_ek)", A_ek, "TL/sipariş"))
+        sayilar.append(("Ek Sipariş Maliyeti (A_ek)", A_ek, f"{pb}/sipariş"))
     if depo_ek_var:
-        sayilar.append(("Ek Depolama Maliyeti (g)", g_ek, "TL/adet-yıl"))
+        sayilar.append(("Ek Depolama Maliyeti (g)", g_ek, f"{pb}/adet-yıl"))
     return metinler, sayilar
 
 
@@ -547,12 +580,13 @@ def rapor_metni(sonuclar, ozet, kalemler, toplam_adi, toplam, tarih, rapor_no):
     L += ["", "3. KARAR ÖZETİ", ince]
     L.append(textwrap.fill(ozet, width=G - 2, initial_indent=" ", subsequent_indent=" "))
     L += ["", "4. YILLIK MALİYET ANALİZİ", ince]
-    L.append(f" {'Maliyet Kalemi':<56}{'Tutar (TL/Yıl)':>14}{'Pay':>8}")
+    tutar_basligi = f"Tutar ({pb}/Yıl)"
+    L.append(f" {'Maliyet Kalemi':<55}{tutar_basligi:>15}{'Pay':>8}")
     L.append(" " + "-" * (G - 2))
     for ad, tutar, pay in _paylar(kalemler, toplam):
-        L.append(f" {ad:<56}{tr_say(tutar):>14}{('%' + tr_say(pay, 1)):>8}")
+        L.append(f" {ad:<55}{tr_say(tutar):>15}{('%' + tr_say(pay, 1)):>8}")
     L.append(" " + "-" * (G - 2))
-    L.append(f" {toplam_adi:<56}{tr_say(toplam):>14}{'%100,0':>8}")
+    L.append(f" {toplam_adi:<55}{tr_say(toplam):>15}{'%100,0':>8}")
     L += ["", "5. DEĞERLENDİRME VE NOTLAR", ince]
     for i, n in enumerate(rapor_notlari(), 1):
         L.append(textwrap.fill(n, width=G - 2, initial_indent=f" {i}. ", subsequent_indent="    "))
@@ -593,7 +627,7 @@ def rapor_csv(sonuclar, ozet, kalemler, toplam_adi, toplam, tarih, rapor_no):
     w.writerow([ozet])
     w.writerow([])
     w.writerow(["4. YILLIK MALİYET ANALİZİ"])
-    w.writerow(["Maliyet Kalemi", "Tutar (TL/Yıl)", "Pay (%)"])
+    w.writerow(["Maliyet Kalemi", f"Tutar ({pb}/Yıl)", "Pay (%)"])
     for ad, tutar, pay in _paylar(kalemler, toplam):
         w.writerow([ad, tr_say(tutar, binlik=False), tr_say(pay, 1, binlik=False)])
     w.writerow([toplam_adi, tr_say(toplam, binlik=False), "100,0"])
@@ -617,7 +651,7 @@ if siparis_ek_var:
     ek_ozet.append("Sipariş")
 if depo_ek_var:
     ek_ozet.append("Depolama (" + ("ortalama stok" if ek_baz == BAZ_ORT else "maksimum stok") + ")")
-rozet_metni = f"Seçili model: {model_etiketi}"
+rozet_metni = f"Seçili model: {model_etiketi} · Para birimi: {pb}"
 if ek_ozet:
     rozet_metni += " · Ek maliyet: " + ", ".join(ek_ozet)
 st.markdown(f'<span class="rozet">{rozet_metni}</span>', unsafe_allow_html=True)
@@ -731,13 +765,13 @@ with sekme_sonuc:
         c1.metric("Optimum Sipariş (Q*)", f"{Q_opt} adet", help=f"Yuvarlama öncesi değer: {Q_surekli:.4f}")
         c2.metric("Ortalama Stok (Ī)", f"{I_ort:.2f} adet")
         c3.metric("Çevrim Süresi (T)", f"{T_gun:.1f} gün")
-        c4.metric("Toplam Maliyet K(Q)", f"{K_Q:,.2f} TL")
+        c4.metric("Toplam Maliyet K(Q)", f"{K_Q:,.2f} {pb}")
         st.caption("Q* tam sayıya yuvarlanmıştır; diğer göstergeler ve maliyetler bu değer üzerinden hesaplanmıştır.")
 
         st.write("")
         ozet_md = (
             f"*Karar Özeti:* En ekonomik çözüm için her *{T_gun:.1f} günde bir* (yılda {N:.1f} kez) "
-            f"*{Q_opt} adet* sipariş vermelisiniz. Toplam yıllık maliyetiniz *{K_Q:,.2f} TL* olacaktır."
+            f"*{Q_opt} adet* sipariş vermelisiniz. Toplam yıllık maliyetiniz *{K_Q:,.2f} {pb}* olacaktır."
         )
         st.success(ozet_md)
 
@@ -746,13 +780,13 @@ with sekme_sonuc:
             ("Ortalama Stok Düzeyi (Ī)", I_ort, "adet"),
             ("Çevrim Süresi (T)", T_gun, "gün"),
             ("Yıllık Sipariş Sayısı (N)", N, "adet/yıl"),
-            ("Toplam Yıllık Maliyet K(Q)", K_Q, "TL/yıl"),
+            ("Toplam Yıllık Maliyet K(Q)", K_Q, f"{pb}/yıl"),
         ]
         toplam_adi, toplam_tutar = "TOPLAM MALİYET K(Q)", K_Q
         ozet_duz = (
             f"En ekonomik çözüm için her {tr_say(T_gun, 1)} günde bir (yılda {tr_say(N, 1)} kez) "
             f"{tr_say(Q_opt, 0)} adet sipariş verilmelidir. "
-            f"Toplam yıllık maliyet {tr_say(K_Q)} TL olarak gerçekleşecektir."
+            f"Toplam yıllık maliyet {tr_say(K_Q)} {pb} olarak gerçekleşecektir."
         )
 
         kalemler = [("Sipariş Verme Maliyeti ((D/Q)·A)", siparis_mlyt)]
@@ -837,7 +871,7 @@ with sekme_sonuc:
         c1.metric("Optimum Sipariş (Q*)", f"{Q_opt} adet", help=f"Yuvarlama öncesi değer: {Q_surekli:.4f}")
         c2.metric("Maks. Yoksatma (b*)", f"{b_opt} adet", help=f"Yuvarlama öncesi değer: {b_surekli:.4f}")
         c3.metric("Maks. Stok (Q*-b*)", f"{I_max} adet")
-        c4.metric("Toplam Maliyet K(Q,b)", f"{K_Qb:,.2f} TL")
+        c4.metric("Toplam Maliyet K(Q,b)", f"{K_Qb:,.2f} {pb}")
 
         st.write("")
         c5, c6, c7, c8 = st.columns(4)
@@ -853,7 +887,7 @@ with sekme_sonuc:
         ozet_md = (
             f"*Karar Özeti:* Her *{T * 365:.1f} günde bir* (yılda {N:.1f} kez) *{Q_opt} adet* sipariş vermelisiniz. "
             f"Stoklarınız *{t1 * 365:.1f} gün* boyunca talebi karşılayacak, kalan *{t2 * 365:.1f} günde* ise en fazla "
-            f"*{b_opt} adet* talep sonradan karşılanmak üzere bekletilecektir. Toplam yıllık maliyet: *{K_Qb:,.2f} TL*."
+            f"*{b_opt} adet* talep sonradan karşılanmak üzere bekletilecektir. Toplam yıllık maliyet: *{K_Qb:,.2f} {pb}*."
         )
         st.success(ozet_md)
 
@@ -867,14 +901,14 @@ with sekme_sonuc:
             ("Yoksatma Süresi (t2)", t2 * 365, "gün"),
             ("Çevrim Süresi (T)", T * 365, "gün"),
             ("Yıllık Sipariş Sayısı (N)", N, "adet/yıl"),
-            ("Toplam Yıllık Maliyet K(Q,b)", K_Qb, "TL/yıl"),
+            ("Toplam Yıllık Maliyet K(Q,b)", K_Qb, f"{pb}/yıl"),
         ]
         toplam_adi, toplam_tutar = "TOPLAM MALİYET K(Q,b)", K_Qb
         ozet_duz = (
             f"Her {tr_say(T * 365, 1)} günde bir (yılda {tr_say(N, 1)} kez) {tr_say(Q_opt, 0)} adet sipariş "
             f"verilmelidir. Stoklar {tr_say(t1 * 365, 1)} gün boyunca talebi karşılayacak; kalan "
             f"{tr_say(t2 * 365, 1)} günde ise en fazla {tr_say(b_opt, 0)} adet talep sonradan karşılanmak "
-            f"üzere bekletilecektir. Toplam yıllık maliyet {tr_say(K_Qb)} TL olarak gerçekleşecektir."
+            f"üzere bekletilecektir. Toplam yıllık maliyet {tr_say(K_Qb)} {pb} olarak gerçekleşecektir."
         )
 
         kalemler = [("Sipariş Verme Maliyeti ((D/Q)·A)", siparis_mlyt)]
