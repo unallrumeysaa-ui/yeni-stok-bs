@@ -963,4 +963,4 @@ with sekme_sonuc:
             file_name=f"{dosya_tabani}.csv",
             mime="text/csv",
             **genis(st.download_button),
-        
+        )
